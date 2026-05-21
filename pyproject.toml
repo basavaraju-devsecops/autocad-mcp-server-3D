@@ -13,3 +13,6 @@ dependencies = [
 
 [project.scripts]
 autocad-com-mcp = "autocad_mcp.server:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["autocad_mcp"]

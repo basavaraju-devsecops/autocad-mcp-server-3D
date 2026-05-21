@@ -1086,6 +1086,26 @@ class AutoCADCOMServer:
                     }
                 ),
                 types.Tool(
+                    name="draw_3d_box",
+                    description="Create a 3D solid box between two opposite corners (e.g. corner1=[0,0,0], corner2=[10,10,10] for 10mm cube)",
+                    inputSchema={
+                        "type": "object",
+                        "properties": {
+                            "corner1": {
+                                "type": "array",
+                                "items": {"type": "number"},
+                                "description": "First corner [x, y, z] (default [0, 0, 0])"
+                            },
+                            "corner2": {
+                                "type": "array",
+                                "items": {"type": "number"},
+                                "description": "Opposite corner [x, y, z]"
+                            }
+                        },
+                        "required": ["corner2"]
+                    }
+                ),
+                types.Tool(
                     name="zoom_extents",
                     description="Zoom to show all objects in the drawing",
                     inputSchema={
@@ -1167,9 +1187,13 @@ class AutoCADCOMServer:
                     result = self.undo_last_operation()
                 elif name == "change_entity_color":
                     result = self.change_entity_color(arguments["handle"], arguments["color"])
+                elif name == "draw_3d_box":
+                    result = self.draw_3d_box(
+                        arguments.get("corner1", [0.0, 0.0, 0.0]),
+                        arguments["corner2"],
+                    )
                 elif name == "zoom_extents":
                     result = self.zoom_extents()
-                # [Include all other existing tool handlers]
                 else:
                     result = {"error": f"Unknown tool: {name}"}
 
@@ -1555,6 +1579,53 @@ class AutoCADCOMServer:
         except Exception as e:
             return {"error": f"Failed to zoom extents: {str(e)}"}
 
+    def draw_3d_box(self, corner1: List[float], corner2: List[float]) -> Dict[str, Any]:
+        """Create a 3D solid box between two opposite corners using the BOX command."""
+        if not self.ensure_connection():
+            return {"error": "Not connected to AutoCAD"}
+
+        try:
+            c1 = [
+                float(corner1[0]),
+                float(corner1[1]),
+                float(corner1[2]) if len(corner1) > 2 else 0.0,
+            ]
+            c2 = [
+                float(corner2[0]),
+                float(corner2[1]),
+                float(corner2[2]) if len(corner2) > 2 else 0.0,
+            ]
+
+            cmd = f"._BOX {c1[0]},{c1[1]},{c1[2]} {c2[0]},{c2[1]},{c2[2]} "
+            self.doc.SendCommand(cmd)
+            time.sleep(0.3)
+            try:
+                self.doc.Regen(1)
+            except Exception:
+                pass
+
+            handle = "unknown"
+            entity_type = "AcDb3dSolid"
+            try:
+                count = self.doc.ModelSpace.Count
+                if count > 0:
+                    entity = self.doc.ModelSpace.Item(count - 1)
+                    handle = str(entity.Handle)
+                    entity_type = str(entity.ObjectName)
+            except Exception:
+                pass
+
+            return {
+                "success": True,
+                "handle": handle,
+                "type": entity_type,
+                "corner1": c1,
+                "corner2": c2,
+                "message": f"3D box created from {c1} to {c2}",
+            }
+        except Exception as e:
+            return {"error": f"Failed to create 3D box: {str(e)}"}
+
 
 async def main():
     """Main entry point"""
@@ -1583,70 +1654,3 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
-@mcp.tool(
-    name="draw_3d_cylinder",
-    description="Create a solid 3D cylinder. Requires center coordinates (cx, cy, cz), radius, and height."
-)
-def draw_3d_cylinder(cx: float, cy: float, cz: float, radius: float, height: float) -> str:
-    import pythoncom
-    import array
-    pythoncom.CoInitialize()
-    try:
-        from win32com.client import Dispatch
-        doc = Dispatch("AutoCAD.Application").ActiveDocument
-        ms = doc.ModelSpace
-        
-        # Smooth out 3D rendering presentation in AutoCAD
-        try:
-            doc.SetVariable("FACETRES", 4.0)  # Maximum smoothness for 3D solids
-            doc.SetVariable("ISOLINES", 4)   # Clean wireframe tracking
-        except:
-            pass
-            
-        center = array.array('d', [cx, cy, cz])
-        cylinder = ms.AddCylinder(center, radius, height)
-        return f"Created 3D Cylinder at ({cx},{cy},{cz}) with radius {radius} and height {height} (Handle: {cylinder.Handle})"
-    except Exception as e:
-        return f"Failed to create cylinder: {str(e)}"
-
-@mcp.tool(
-    name="draw_3d_sphere",
-    description="Create a solid 3D sphere. Requires center coordinates (cx, cy, cz) and radius."
-)
-def draw_3d_sphere(cx: float, cy: float, cz: float, radius: float) -> str:
-    import pythoncom
-    import array
-    pythoncom.CoInitialize()
-    try:
-        from win32com.client import Dispatch
-        ms = Dispatch("AutoCAD.Application").ActiveDocument.ModelSpace
-        center = array.array('d', [cx, cy, cz])
-        sphere = ms.AddSphere(center, radius)
-        return f"Created 3D Sphere at ({cx},{cy},{cz}) with radius {radius} (Handle: {sphere.Handle})"
-    except Exception as e:
-        return f"Failed to create sphere: {str(e)}"
-
-@mcp.tool(
-    name="boolean_operation",
-    description="Combine two 3D solids or subtract one from another. operation_type must be 'union', 'subtract', or 'intersect'."
-)
-def boolean_operation(target_handle: str, tool_handle: str, operation_type: str) -> str:
-    import pythoncom
-    pythoncom.CoInitialize()
-    try:
-        from win32com.client import Dispatch
-        doc = Dispatch("AutoCAD.Application").ActiveDocument
-        
-        # CRITICAL FIX: Convert text handles back into true AutoCAD Live Objects
-        target_obj = doc.HandleToObject(target_handle)
-        tool_obj = doc.HandleToObject(tool_handle)
-        
-        op_map = {"union": 0, "intersect": 1, "subtract": 2}
-        op_code = op_map.get(operation_type.lower(), 0)
-        
-        # Execute the operation using the real object pointer
-        target_obj.Boolean(op_code, tool_obj)
-        doc.Regen(1) # Refresh screen graphics
-        return f"Successfully performed 3D {operation_type} operation."
-    except Exception as e:
-        return f"Boolean operation failed: {str(e)}"
